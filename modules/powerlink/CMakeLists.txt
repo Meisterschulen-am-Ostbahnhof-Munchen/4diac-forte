@@ -200,8 +200,16 @@ endif ()
 # ############################################################################
 
 add_library(forte-powerlink
+            # the openPOWERLINK MN stack behind the C interface of powerlink_api.h
+            powerlink_api.h
             EplWrapper.cpp
             EplWrapper.h
+            startup.cpp
+            # the function blocks and the layout of the process image, they use the stack only through powerlink_api.h
+            ProcessImageConfig.h
+            ProcessImageConfig.cpp
+            fb/PowerlinkModuleImage.h
+            fb/PowerlinkModuleImage.cpp
             fb/PowerlinkFunctionBlockDI.h
             fb/PowerlinkFunctionBlockDI.cpp
             fb/PowerlinkFunctionBlockDO.h
@@ -244,7 +252,6 @@ add_library(forte-powerlink
             ModuleList.cpp
             ProcessImageMatrix.h
             ProcessImageMatrix.cpp
-            startup.cpp
             # object dictionary of the MN (CiA 302-4) and its process image linking
             ${OPLK_BASE_DIR}/apps/common/src/obdcreate/obdcreate.c
             ${OPLK_BASE_DIR}/apps/common/objdicts/CiA302-4_MN/obdpi.c

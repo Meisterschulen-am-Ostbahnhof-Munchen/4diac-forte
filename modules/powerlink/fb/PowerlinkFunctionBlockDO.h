@@ -1,5 +1,5 @@
 /*******************************************************************************
- * Copyright (c) 2024 AIT
+ * Copyright (c) 2024 AIT, HR Agrartechnik GmbH
  * This program and the accompanying materials are made available under the
  * terms of the Eclipse Public License 2.0 which is available at
  * http://www.eclipse.org/legal/epl-2.0.
@@ -8,6 +8,7 @@
  *
  * Contributors:
  *   Michael Gafert - abstracted functions for better reusability
+ *   Franz Höpfinger - use the C interface of the POWERLINK stack
  *******************************************************************************/
 
 #ifndef POWERLINKFUNCTIONBLOCKDO_H
@@ -19,19 +20,14 @@
 #include "forte/datatypes/forte_real.h"
 #include "forte/datatypes/forte_uint.h"
 #include "forte/datatypes/forte_usint.h"
-#include "forte/arch/forte_sync.h"
 
-#include "EplCNCallback.h"
-#include "EplWrapper.h"
+#include "PowerlinkModuleImage.h"
 
 namespace forte::powerlink {
 
-class PowerlinkFunctionBlockDO : public CFunctionBlock, public IEplCNCallback {
-    EplMapping eplMapping;
-    arch::CSyncObject sync;
-    bool initOk;
-
-    void cnSynchCallback() override;
+class PowerlinkFunctionBlockDO : public CFunctionBlock {
+    CPowerlinkModuleImage mImage;
+    bool initOk{false};
 
     using CFunctionBlock::CFunctionBlock;
 

@@ -1,5 +1,5 @@
 /*******************************************************************************
- * Copyright (c) 2012 AIT
+ * Copyright (c) 2012 AIT, HR Agrartechnik GmbH
  * This program and the accompanying materials are made available under the
  * terms of the Eclipse Public License 2.0 which is available at
  * http://www.eclipse.org/legal/epl-2.0.
@@ -9,11 +9,12 @@
  * Contributors:
  *   Filip Andren - initial API and implementation and/or initial documentation
  *   Michael Gafert - converted to new FB style
+ *   Franz Höpfinger - use the C interface of the POWERLINK stack
  *******************************************************************************/
 
 #pragma once
 
-#include "EplWrapper.h"
+#include "ProcessImageConfig.h"
 
 #include "forte/funcbloc.h"
 #include "forte/datatypes/forte_bool.h"

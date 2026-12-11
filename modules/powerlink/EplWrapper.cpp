@@ -9,16 +9,12 @@
  * Contributors:
  *   Filip Andren, Alois Zoitl, Ewald Weinhandl - initial API and implementation and/or initial documentation
  *   Michael Gafert - renamed variables to match powerlink library
- *   Franz Höpfinger - migration to openPOWERLINK V2
+ *   Franz Höpfinger - migration to openPOWERLINK V2, C interface for the function blocks
  *******************************************************************************/
 #include "EplWrapper.h"
-#include "ProcessImageMatrix.h"
-#include "EplXmlReader.h"
-#include "forte/arch/forte_thread.h"
 #include "forte/util/criticalregion.h"
 #include "forte/util/devlog.h"
 
-#include <algorithm>
 #include <cctype>
 #include <cstdio>
 #include <cstring>
@@ -112,11 +108,14 @@ CEplStackWrapper::CEplStackWrapper() = default;
 
 CEplStackWrapper::~CEplStackWrapper() = default;
 
-int CEplStackWrapper::eplStackInit(const char *paXmlFile, const char *paCdcFile, const char *paEthDeviceName) {
+plk_api_result_t CEplStackWrapper::start(const char *paCdcFile,
+                                         const char *paEthDeviceName,
+                                         uint32_t paSizeToNet,
+                                         uint32_t paSizeFromNet) {
   util::CCriticalRegion criticalRegion(mInitSync);
   if (mStackCreated) {
     DEVLOG_ERROR("[powerlink] Stack is already running\n");
-    return kErrorApiInvalidParam;
+    return PLK_API_BUSY;
   }
 
   DEVLOG_INFO("[powerlink] Using openPOWERLINK stack %s\n", oplk_getVersionString());
@@ -124,28 +123,18 @@ int CEplStackWrapper::eplStackInit(const char *paXmlFile, const char *paCdcFile,
 #ifdef _WIN32
   if (!loadPcapLibrary()) {
     DEVLOG_ERROR("[powerlink] wpcap.dll not found, please install Npcap or WinPcap\n");
-    return kErrorNoResource;
+    return PLK_API_NOT_AVAILABLE;
   }
 #endif
 
-  // Read and process XML file, a previous failed attempt may have left entries behind
+  // a previous failed attempt may have left listeners behind
   releaseResources();
-  CEplXmlReader xmlReader(&mProcMatrixIn, &mProcMatrixOut);
-  xmlReader.readXmlFile(paXmlFile);
-
-  const size_t procInSize = mProcMatrixIn.getProcessImageSize();
-  const size_t procOutSize = mProcMatrixOut.getProcessImageSize();
-  if (!mProcMatrixIn.fitsInto(procInSize) || !mProcMatrixOut.fitsInto(procOutSize)) {
-    DEVLOG_ERROR("[powerlink] %s contains channels outside of the process image\n", paXmlFile);
-    releaseResources();
-    return kErrorApiPISizeExceeded;
-  }
 
   tOplkError ret = oplk_initialize();
   if (ret != kErrorOk) {
     DEVLOG_ERROR("[powerlink] oplk_initialize() failed: %s (0x%04X)\n", debugstr_getRetValStr(ret), ret);
     releaseResources();
-    return ret;
+    return PLK_API_ERROR;
   }
 
   static char devName[OPLK_MAX_ETH_DEVICE_NAME];
@@ -153,7 +142,7 @@ int CEplStackWrapper::eplStackInit(const char *paXmlFile, const char *paCdcFile,
     DEVLOG_ERROR("[powerlink] Invalid MAC address or device name '%s' specified\n", paEthDeviceName);
     oplk_exit();
     releaseResources();
-    return kErrorNoResource;
+    return PLK_API_INVALID_ARG;
   }
 
   static tOplkApiInitParam initParam;
@@ -202,7 +191,7 @@ int CEplStackWrapper::eplStackInit(const char *paXmlFile, const char *paCdcFile,
     DEVLOG_ERROR("[powerlink] obdcreate_initObd() failed: %s (0x%04X)\n", debugstr_getRetValStr(ret), ret);
     oplk_exit();
     releaseResources();
-    return ret;
+    return PLK_API_ERROR;
   }
 
   DEVLOG_INFO("[powerlink] Starting Managing Node on %s\n", devName);
@@ -217,7 +206,7 @@ int CEplStackWrapper::eplStackInit(const char *paXmlFile, const char *paCdcFile,
 #endif
     oplk_exit();
     releaseResources();
-    return ret;
+    return PLK_API_ERROR;
   }
   mStackCreated = true;
 
@@ -226,55 +215,61 @@ int CEplStackWrapper::eplStackInit(const char *paXmlFile, const char *paCdcFile,
   if (ret != kErrorOk) {
     DEVLOG_ERROR("[powerlink] oplk_setCdcFilename(%s) failed: %s (0x%04X)\n", mCdcFilename.c_str(),
                  debugstr_getRetValStr(ret), ret);
-    eplStackShutdownUnlocked();
-    return ret;
+    stopUnlocked();
+    return PLK_API_ERROR;
   }
 
-  ret = oplk_allocProcessImage(procInSize, procOutSize);
+  ret = oplk_allocProcessImage(paSizeToNet, paSizeFromNet);
   if (ret != kErrorOk) {
     DEVLOG_ERROR("[powerlink] oplk_allocProcessImage() failed: %s (0x%04X)\n", debugstr_getRetValStr(ret), ret);
-    eplStackShutdownUnlocked();
-    return ret;
+    stopUnlocked();
+    return PLK_API_ERROR;
   }
-  mAppProcessImageIn = static_cast<char *>(oplk_getProcessImageIn());
-  mAppProcessImageOut = static_cast<char *>(oplk_getProcessImageOut());
+  mImageSync.lock();
+  mImageToNet = static_cast<char *>(oplk_getProcessImageIn());
+  mImageFromNet = static_cast<char *>(oplk_getProcessImageOut());
+  // a process image of size 0 is not allocated by the stack
+  mSizeToNet = (mImageToNet != nullptr) ? paSizeToNet : 0;
+  mSizeFromNet = (mImageFromNet != nullptr) ? paSizeFromNet : 0;
+  mImageSync.unlock();
 
   // link the CiA 302-4 process image objects (0xA000 ff.) to the process image
   if (UINT errorIndex = obdpi_setupProcessImage(); errorIndex != 0) {
     DEVLOG_ERROR("[powerlink] Setting up the process image failed at index 0x%04X\n", errorIndex);
-    eplStackShutdownUnlocked();
-    return kErrorApiPINotAllocated;
+    stopUnlocked();
+    return PLK_API_ERROR;
   }
 
   mOperational = false;
+  mNmtState = 0;
 
   // start processing
   ret = oplk_execNmtCommand(kNmtEventSwReset);
   if (ret != kErrorOk) {
     DEVLOG_ERROR("[powerlink] oplk_execNmtCommand() failed: %s (0x%04X)\n", debugstr_getRetValStr(ret), ret);
-    eplStackShutdownUnlocked();
-    return ret;
+    stopUnlocked();
+    return PLK_API_ERROR;
   }
 
-  if (mInitWait) {
-    while (!mOperational) {
-      arch::CThread::sleepThread(1);
-    }
-  }
-
-  return ret;
+  return PLK_API_OK;
 }
 
-int CEplStackWrapper::eplStackShutdown() {
+plk_api_result_t CEplStackWrapper::stop() {
   util::CCriticalRegion criticalRegion(mInitSync);
-  return eplStackShutdownUnlocked();
+  return stopUnlocked();
 }
 
-int CEplStackWrapper::eplStackShutdownUnlocked() {
+plk_api_result_t CEplStackWrapper::stopUnlocked() {
   tOplkError ret = kErrorOk;
   if (mStackCreated) {
     // halt the NMT state machine so the processing of POWERLINK frames stops
     oplk_execNmtCommand(kNmtEventSwitchOff);
+    mImageSync.lock();
+    mImageToNet = nullptr;
+    mImageFromNet = nullptr;
+    mSizeToNet = 0;
+    mSizeFromNet = 0;
+    mImageSync.unlock();
     oplk_freeProcessImage();
     ret = oplk_destroy();
     DEVLOG_INFO("[powerlink] oplk_destroy(): %s (0x%04X)\n", debugstr_getRetValStr(ret), ret);
@@ -283,55 +278,115 @@ int CEplStackWrapper::eplStackShutdownUnlocked() {
     mCdcFilename.clear();
   }
   releaseResources();
-  return ret;
+  return (ret == kErrorOk) ? PLK_API_OK : PLK_API_ERROR;
 }
 
 void CEplStackWrapper::releaseResources() {
-  mProcMatrixIn.clearAll();
-  mProcMatrixOut.clearAll();
-  mSync.lock();
-  mCallbackList.clear();
-  mSync.unlock();
+  mListenerSync.lock();
+  mCycleListeners.fill(SCycleListener{});
+  mListenerSync.unlock();
   // the process images are owned by the stack
-  mAppProcessImageIn = nullptr;
-  mAppProcessImageOut = nullptr;
+  mImageSync.lock();
+  mImageToNet = nullptr;
+  mImageFromNet = nullptr;
+  mSizeToNet = 0;
+  mSizeFromNet = 0;
+  mImageSync.unlock();
+  mOperational = false;
 }
 
-CProcessImageMatrix *CEplStackWrapper::getProcessImageMatrixIn() {
-  return &mProcMatrixIn;
-}
-
-CProcessImageMatrix *CEplStackWrapper::getProcessImageMatrixOut() {
-  return &mProcMatrixOut;
-}
-
-char *CEplStackWrapper::getProcImageIn() {
-  return mAppProcessImageIn;
-}
-
-char *CEplStackWrapper::getProcImageOut() {
-  return mAppProcessImageOut;
-}
-
-void CEplStackWrapper::waitUntilOperational(bool paWait) {
-  mInitWait = paWait;
-}
-
-void CEplStackWrapper::registerCallback(IEplCNCallback *paCallback) {
-  mSync.lock();
-  // a function block that receives INIT again must not be called twice per cycle
-  if (std::find(mCallbackList.begin(), mCallbackList.end(), paCallback) == mCallbackList.end()) {
-    mCallbackList.push_back(paCallback);
+plk_api_result_t CEplStackWrapper::getState(uint8_t *paNmtState, bool *paOperational) const {
+  if (paNmtState != nullptr) {
+    *paNmtState = mNmtState;
   }
-  mSync.unlock();
+  if (paOperational != nullptr) {
+    *paOperational = mOperational;
+  }
+  return PLK_API_OK;
 }
 
-void CEplStackWrapper::executeAllCallbacks() {
-  mSync.lock();
-  for (auto it = mCallbackList.begin(); it != mCallbackList.end(); ++it) {
-    (*it)->cnSynchCallback();
+plk_api_result_t CEplStackWrapper::read(uint32_t paPiOffset, void *paDst, uint16_t paSize) {
+  if (paDst == nullptr && paSize != 0) {
+    return PLK_API_INVALID_ARG;
   }
-  mSync.unlock();
+  util::CCriticalRegion criticalRegion(mImageSync);
+  if (mImageFromNet == nullptr) {
+    return PLK_API_NOT_OPERATIONAL;
+  }
+  if (paPiOffset > mSizeFromNet || paSize > mSizeFromNet - paPiOffset) {
+    return PLK_API_INVALID_ARG;
+  }
+  std::memcpy(paDst, mImageFromNet + paPiOffset, paSize);
+  return PLK_API_OK;
+}
+
+plk_api_result_t CEplStackWrapper::write(uint32_t paPiOffset, const void *paSrc, const void *paMask, uint16_t paSize) {
+  if (paSrc == nullptr && paSize != 0) {
+    return PLK_API_INVALID_ARG;
+  }
+  util::CCriticalRegion criticalRegion(mImageSync);
+  if (mImageToNet == nullptr) {
+    return PLK_API_NOT_OPERATIONAL;
+  }
+  if (paPiOffset > mSizeToNet || paSize > mSizeToNet - paPiOffset) {
+    return PLK_API_INVALID_ARG;
+  }
+  char *const dst = mImageToNet + paPiOffset;
+  if (paMask == nullptr) {
+    std::memcpy(dst, paSrc, paSize);
+  } else {
+    const auto *const src = static_cast<const unsigned char *>(paSrc);
+    const auto *const mask = static_cast<const unsigned char *>(paMask);
+    for (uint16_t i = 0; i < paSize; ++i) {
+      dst[i] = static_cast<char>((static_cast<unsigned char>(dst[i]) & ~mask[i]) | (src[i] & mask[i]));
+    }
+  }
+  return PLK_API_OK;
+}
+
+int CEplStackWrapper::addCycleListener(void (*paCallback)(void *), void *paParam) {
+  if (paCallback == nullptr) {
+    return -1;
+  }
+  util::CCriticalRegion criticalRegion(mListenerSync);
+  for (size_t i = 0; i < mCycleListeners.size(); ++i) {
+    if (mCycleListeners[i].mCallback == nullptr) {
+      mCycleListeners[i] = SCycleListener{paCallback, paParam};
+      return static_cast<int>(i);
+    }
+  }
+  return -1;
+}
+
+void CEplStackWrapper::removeCycleListener(int paId) {
+  if (paId >= 0 && static_cast<size_t>(paId) < mCycleListeners.size()) {
+    util::CCriticalRegion criticalRegion(mListenerSync);
+    mCycleListeners[static_cast<size_t>(paId)] = SCycleListener{};
+  }
+}
+
+int CEplStackWrapper::onSync() {
+  // an image of size 0 is not allocated by the stack, e.g., a node without inputs or outputs
+  mImageSync.lock();
+  tOplkError ret = (mImageFromNet != nullptr) ? oplk_exchangeProcessImageOut() : kErrorOk;
+  mImageSync.unlock();
+  if (ret != kErrorOk) {
+    return ret;
+  }
+
+  // the listeners may read and write the process images
+  mListenerSync.lock();
+  for (const SCycleListener &listener : mCycleListeners) {
+    if (listener.mCallback != nullptr) {
+      listener.mCallback(listener.mParam);
+    }
+  }
+  mListenerSync.unlock();
+
+  mImageSync.lock();
+  ret = (mImageToNet != nullptr) ? oplk_exchangeProcessImageIn() : kErrorOk;
+  mImageSync.unlock();
+  return ret;
 }
 
 bool CEplStackWrapper::selectNetworkInterface(const char *paEthDeviceName, char *paDevName, size_t paDevNameSize) {
@@ -407,6 +462,7 @@ namespace {
         const tEventNmtStateChange &stateChange = paEventArg->nmtStateChange;
         DEVLOG_DEBUG("[powerlink] StateChangeEvent(0x%X) originating event = 0x%X (%s)\n", stateChange.newNmtState,
                      stateChange.nmtEvent, debugstr_getNmtStateStr(stateChange.newNmtState));
+        CEplStackWrapper::getInstance().setNmtState(static_cast<uint8_t>(stateChange.newNmtState));
         if (stateChange.newNmtState == kNmtGsOff) {
           // NMT state machine was shut down because of a user request or a critical stack error
           ret = kErrorShutdown;
@@ -473,25 +529,54 @@ namespace {
 
   /*! \brief Sync callback, called by the stack within the kernel part (high priority).
    *
-   * Reads the inputs from the stack, lets the function blocks process them and hands the
+   * Reads the inputs from the stack, lets the cycle listeners process them and hands the
    * outputs back to the stack.
    */
   tOplkError appCbSync() {
-    CEplStackWrapper &wrapper = CEplStackWrapper::getInstance();
-    // an image of size 0 is not allocated by the stack, e.g., a node without inputs or outputs
-    if (wrapper.getProcImageOut() != nullptr) {
-      if (tOplkError ret = oplk_exchangeProcessImageOut(); ret != kErrorOk) {
-        return ret;
-      }
-    }
-
-    wrapper.executeAllCallbacks();
-
-    if (wrapper.getProcImageIn() != nullptr) {
-      return oplk_exchangeProcessImageIn();
-    }
-    return kErrorOk;
+    return static_cast<tOplkError>(CEplStackWrapper::getInstance().onSync());
   }
 } // namespace
 
 } // namespace forte::powerlink
+
+// C interface of powerlink_api.h
+using forte::powerlink::CEplStackWrapper;
+
+extern "C" {
+
+plk_api_result_t plk_api_start(const char *cdcFile, const char *ifName, uint32_t piSizeToNet, uint32_t piSizeFromNet) {
+  return CEplStackWrapper::getInstance().start(cdcFile, ifName, piSizeToNet, piSizeFromNet);
+}
+
+plk_api_result_t plk_api_stop(void) {
+  return CEplStackWrapper::getInstance().stop();
+}
+
+plk_api_result_t plk_api_get_state(uint8_t *nmtState, bool *operational) {
+  return CEplStackWrapper::getInstance().getState(nmtState, operational);
+}
+
+plk_api_result_t plk_api_read(uint32_t piOffset, void *dst, uint16_t size) {
+  return CEplStackWrapper::getInstance().read(piOffset, dst, size);
+}
+
+plk_api_result_t plk_api_write(uint32_t piOffset, const void *src, uint16_t size) {
+  return CEplStackWrapper::getInstance().write(piOffset, src, nullptr, size);
+}
+
+plk_api_result_t plk_api_write_masked(uint32_t piOffset, const void *src, const void *mask, uint16_t size) {
+  if (mask == nullptr) {
+    return PLK_API_INVALID_ARG;
+  }
+  return CEplStackWrapper::getInstance().write(piOffset, src, mask, size);
+}
+
+int plk_api_add_cycle_listener(void (*cb)(void *param), void *param) {
+  return CEplStackWrapper::getInstance().addCycleListener(cb, param);
+}
+
+void plk_api_remove_cycle_listener(int id) {
+  CEplStackWrapper::getInstance().removeCycleListener(id);
+}
+
+} // extern "C"

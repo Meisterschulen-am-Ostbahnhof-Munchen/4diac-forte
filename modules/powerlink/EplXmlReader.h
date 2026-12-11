@@ -29,7 +29,8 @@ class CEplXmlReader {
     void setProcessImageIn(CProcessImageMatrix *paIn);
     void setProcessImageOut(CProcessImageMatrix *paOut);
 
-    void readXmlFile(const char *paFileName);
+    //! \return false if the file could not be read
+    bool readXmlFile(const char *paFileName);
 
     int getProcessImageIn();
 

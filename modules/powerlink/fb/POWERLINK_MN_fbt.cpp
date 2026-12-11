@@ -9,7 +9,7 @@
  * Contributors:
  *   Filip Andren - initial API and implementation and/or initial documentation
  *   Michael Gafert - converted to new FB style
- *   Franz Höpfinger - report initialization errors
+ *   Franz Höpfinger - report initialization errors, use the C interface of the POWERLINK stack
  *******************************************************************************/
 
 #include "POWERLINK_MN_fbt.h"
@@ -61,19 +61,20 @@ void FORTE_POWERLINK_MN::setInitialValues() {
 
 void FORTE_POWERLINK_MN::executeEvent(const TEventID paEIID, CEventChainExecutionThread *const paECET) {
   switch (paEIID) {
-    case scmEventINITID:
-
-      CEplStackWrapper *eplStack = &CEplStackWrapper::getInstance();
-
-      eplStack->waitUntilOperational(false);
-      const int result = eplStack->eplStackInit(var_APP_CFG.c_str(), var_CDC_CFG.c_str(), var_DEV_NAME.c_str());
-
-      var_QO = CIEC_BOOL(result == 0);
-      var_STATUS = (result == 0) ? "OK"_STRING : "Initialization of the POWERLINK stack failed"_STRING;
-
+    case scmEventINITID: {
+      const plk_api_result_t result = CProcessImageConfig::getInstance().startStack(
+          var_APP_CFG.c_str(), var_CDC_CFG.c_str(), var_DEV_NAME.c_str());
+      var_QO = CIEC_BOOL(result == PLK_API_OK);
+      switch (result) {
+        case PLK_API_OK: var_STATUS = "OK"_STRING; break;
+        case PLK_API_NOT_AVAILABLE: var_STATUS = "POWERLINK is not available on this device"_STRING; break;
+        case PLK_API_BUSY: var_STATUS = "The POWERLINK stack is already running"_STRING; break;
+        case PLK_API_INVALID_ARG: var_STATUS = "Invalid APP_CFG or DEV_NAME"_STRING; break;
+        default: var_STATUS = "Initialization of the POWERLINK stack failed"_STRING; break;
+      }
       sendOutputEvent(scmEventINITOID, paECET);
-
       break;
+    }
   }
 }
 

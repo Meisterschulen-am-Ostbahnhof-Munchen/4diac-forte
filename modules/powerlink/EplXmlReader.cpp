@@ -43,18 +43,18 @@ void CEplXmlReader::setProcessImageOut(CProcessImageMatrix *paOut) {
   mProcImageOut = paOut;
 }
 
-void CEplXmlReader::readXmlFile(const char *paFileName) {
+bool CEplXmlReader::readXmlFile(const char *paFileName) {
   tinyxml2::XMLDocument xmlDoc;
 
   if (xmlDoc.LoadFile(paFileName) != tinyxml2::XML_SUCCESS) {
     DEVLOG_ERROR("[powerlink] Could not open file %s: %s\n", paFileName, xmlDoc.ErrorStr());
-    return;
+    return false;
   }
 
   const tinyxml2::XMLElement *appProcess = xmlDoc.FirstChildElement("ApplicationProcess");
   if (appProcess == nullptr) {
     DEVLOG_ERROR("[powerlink] No ApplicationProcess element in %s\n", paFileName);
-    return;
+    return false;
   }
 
   // the output image has to be processed first as the input image refers to its module numbers
@@ -70,6 +70,7 @@ void CEplXmlReader::readXmlFile(const char *paFileName) {
   if (processImageIn != nullptr) {
     createProcImageIn(processImageIn);
   }
+  return true;
 }
 
 void CEplXmlReader::createProcImageOut(const tinyxml2::XMLElement *paProcessImage) {
