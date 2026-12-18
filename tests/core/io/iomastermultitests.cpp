@@ -1,5 +1,5 @@
 /*******************************************************************************
- * Copyright (c) 2026 MSR Software GmbH
+ * Copyright (c) 2026 MSR Software GmbH, HR Agrartechnik GmbH
  *
  * This program and the accompanying materials are made available under the
  * terms of the Eclipse Public License 2.0 which is available at
@@ -12,15 +12,16 @@
  *
  * Contributors:
  *   Moritz Pflaum - initial API and implementation and/or initial documentation
+ *   Franz Hoepfinger - lookup thread as a forte thread, so it also runs with the FreeRTOS architecture
  *******************************************************************************/
 
 #include <boost/test/unit_test.hpp>
 
 #include <atomic>
 #include <memory>
-#include <thread>
 #include <vector>
 
+#include "forte/arch/forte_thread.h"
 #include "forte/io/configFB/io_master_multi.h"
 #include "../fbtests/fbtesterglobalfixture.h"
 
@@ -102,23 +103,33 @@ namespace forte::test {
     BOOST_TEST(second.get() == io::IOConfigFBMultiMaster::getMasterById(secondId));
   }
 
+  // Looks up all ids until it is stopped. A forte thread, so that the FreeRTOS architecture runs it as a task.
+  class CLookupThread : public arch::CThread {
+    public:
+      std::atomic<bool> mRunning{false};
+
+    private:
+      void run() override {
+        mRunning.store(true);
+        while (isAlive()) {
+          for (TForteUInt16 id = 0; id < 0x400; ++id) {
+            (void) io::IOConfigFBMultiMaster::getMasterById(id);
+          }
+          // with FreeRTOS forte threads have a higher priority than the test, which would not run again otherwise
+          sleepThread(1);
+        }
+      }
+  };
+
   // getMasterById() runs on another thread while masters are created and destroyed. Without the
   // list lock this fails under the sanitizers of the test build (reallocation in push_back,
   // erase of destroyed masters). Ids are process-wide, so the lookup covers more than this test's.
   BOOST_AUTO_TEST_CASE(CONCURRENT_LOOKUP_WHILE_CREATING_AND_DESTROYING) {
     constexpr unsigned masterCount = 64;
-    std::atomic<bool> running{false};
-    std::atomic<bool> stop{false};
-    std::thread lookupThread([&running, &stop] {
-      running.store(true);
-      while (!stop.load()) {
-        for (TForteUInt16 id = 0; id < 0x400; ++id) {
-          (void) io::IOConfigFBMultiMaster::getMasterById(id);
-        }
-      }
-    });
-    while (!running.load()) {
-      std::this_thread::yield();
+    CLookupThread lookupThread;
+    lookupThread.start();
+    while (!lookupThread.mRunning.load()) {
+      arch::CThread::sleepThread(1);
     }
 
     std::vector<std::unique_ptr<CTestMultiMaster>> masters;
@@ -127,8 +138,7 @@ namespace forte::test {
     }
     const TForteUInt16 firstId = findId(masters.front().get());
     masters.clear();
-    stop.store(true);
-    lookupThread.join();
+    lookupThread.end();
 
     BOOST_REQUIRE(firstId != 0xFFFF);
     for (unsigned i = 0; i < masterCount; ++i) {

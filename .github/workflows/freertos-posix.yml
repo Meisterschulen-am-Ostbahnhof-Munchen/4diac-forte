@@ -1,0 +1,35 @@
+# Builds 4diac FORTE with the FreeRTOS architecture against the POSIX port of the FreeRTOS kernel
+# and runs forte_test inside a FreeRTOS task (see tests/freertos_posix/CMakeLists.txt).
+name: FreeRTOS (POSIX port)
+
+on:
+  push:
+    branches: [ "**" ]
+  pull_request:
+    branches: [ "**" ]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install libboost
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libboost-all-dev
+
+      - name: Configure
+        run: >
+          cmake -S ${{ github.workspace }}/tests/freertos_posix -B ${{ github.workspace }}/build
+          -DCMAKE_BUILD_TYPE=Debug
+          -DCMAKE_COMPILE_WARNING_AS_ERROR=ON
+          -DFORTE_TESTS=ON
+
+      - name: Build
+        run: cmake --build ${{ github.workspace }}/build --parallel $(nproc)
+
+      - name: Test
+        working-directory: ${{ github.workspace }}/build/forte
+        run: ctest --output-on-failure
