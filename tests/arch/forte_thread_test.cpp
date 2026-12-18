@@ -12,6 +12,7 @@
 #include <boost/test/unit_test.hpp>
 
 #include "forte/arch/forte_thread.h"
+#include "test_thread.h"
 
 #include <atomic>
 #include <chrono>
@@ -91,7 +92,7 @@ namespace forte::arch::test {
       CJoinRaceTestThread thread;
       std::atomic<bool> joined{false};
       thread.start();
-      std::jthread joiner([&thread, &joined] {
+      forte::test::CTestThread joiner([&thread, &joined] {
         thread.join();
         joined = true;
       });

@@ -1,5 +1,5 @@
 #*******************************************************************************
-# Copyright (c) 2011 - 2024 ACIN, nxtControl, Profactor GmbH, fortiss GmbH, Jose Cabral
+# Copyright (c) 2011 - 2024 ACIN, nxtControl, Profactor GmbH, fortiss GmbH, Jose Cabral, HR Agrartechnik GmbH
 # This program and the accompanying materials are made available under the
 # terms of the Eclipse Public License 2.0 which is available at
 # http://www.eclipse.org/legal/epl-2.0.
@@ -10,6 +10,7 @@
 #    Ingo Hegny, Alois Zoitl, Stanislav Meduna, Micheal Hofmann,
 # *   Martin Melik-Merkumians  - initial API and implementation and/or initial documentation
 # *   Martin Melik-Merkumians  - adds subdirectory for arch tests
+# *   Franz Hoepfinger - run forte_test in a FreeRTOS task with the FreeRTOS architecture
 # *******************************************************************************/
 
 if (NOT FORTE_TESTS)
@@ -134,6 +135,11 @@ if ("${FORTE_ARCHITECTURE}" STREQUAL "Win32")
         TARGET_LINK_OPTIONS(forte_test PRIVATE -static-libgcc -static-libstdc++)
     endif ()
 endif ("${FORTE_ARCHITECTURE}" STREQUAL "Win32")
+
+if ("${FORTE_ARCHITECTURE}" STREQUAL "FreeRTOSLwIP")
+    # forte_boost_tester.cpp runs the tests inside a FreeRTOS task
+    target_compile_definitions(forte_test PRIVATE FORTE_TESTS_FREERTOS)
+endif ()
 
 SET_TARGET_PROPERTIES(forte_test PROPERTIES LINKER_LANGUAGE CXX)
 

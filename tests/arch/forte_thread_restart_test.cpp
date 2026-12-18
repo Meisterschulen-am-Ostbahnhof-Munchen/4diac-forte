@@ -1,5 +1,5 @@
 /*******************************************************************************
- * Copyright (c) 2026 Thomas Oellinger
+ * Copyright (c) 2026 Thomas Oellinger, HR Agrartechnik GmbH
  *
  * This program and the accompanying materials are made available under the
  * terms of the Eclipse Public License 2.0 which is available at
@@ -9,16 +9,17 @@
  *
  * Contributors:
  *   Thomas Oellinger - initial API and implementation and/or initial documentation
+ *   Franz Hoepfinger - helper threads and sleeps through forte, so the tests also run on FreeRTOS
  *******************************************************************************/
 #include <boost/test/unit_test.hpp>
 
 #include <atomic>
 #include <chrono>
 #include <memory>
-#include <thread>
 
 #include "forte/arch/forte_thread.h"
 #include "forte/ecet.h"
+#include "test_thread.h"
 
 #include "../core/fbtests/fbtesterglobalfixture.h"
 
@@ -39,7 +40,7 @@ namespace forte::test {
         if (Clock::now() > deadline) {
           return false;
         }
-        std::this_thread::sleep_for(1ms);
+        arch::CThread::sleepThread(1);
       }
       return true;
     }
@@ -76,13 +77,13 @@ namespace forte::test {
 
           const auto limit = Clock::now() + mRunLimit;
           while (isAlive() && !mRelease && Clock::now() < limit) {
-            std::this_thread::sleep_for(1ms);
+            arch::CThread::sleepThread(1);
           }
           if (1 == run && mHoldFirstExit) {
             mFirstExitHeld = true;
             const auto holdLimit = Clock::now() + mRunLimit;
             while (mHoldFirstExit && Clock::now() < holdLimit) {
-              std::this_thread::sleep_for(1ms);
+              arch::CThread::sleepThread(1);
             }
           }
           ++mRunsFinished;
@@ -117,8 +118,8 @@ namespace forte::test {
     thread.start();
     BOOST_REQUIRE(waitFor([&] { return thread.mRunsStarted == 2; }, 1s));
 
-    std::jthread releaser([&] {
-      std::this_thread::sleep_for(100ms);
+    CTestThread releaser([&] {
+      arch::CThread::sleepThread(100);
       thread.mRelease = true;
     });
     thread.join();
@@ -157,7 +158,7 @@ namespace forte::test {
     BOOST_REQUIRE(waitFor([&] { return thread.mFirstExitHeld.load(); }, 1s));
     // a join() of the stopped run also waits for the run its thread starts again, as the thread still uses the object
     std::atomic<int> finishedWhenJoined{-1};
-    std::jthread joiner([&] {
+    CTestThread joiner([&] {
       thread.join();
       finishedWhenJoined = thread.mRunsFinished.load();
     });
@@ -187,7 +188,7 @@ namespace forte::test {
 
       std::atomic<bool> firstJoined{false};
       std::atomic<int> finishedWhenFirstJoined{-1};
-      std::jthread firstJoiner([&] {
+      CTestThread firstJoiner([&] {
         thread.join();
         finishedWhenFirstJoined = thread.mRunsFinished.load();
         firstJoined = true;
@@ -209,7 +210,7 @@ namespace forte::test {
 
         std::atomic<bool> secondJoined{false};
         std::atomic<int> finishedWhenSecondJoined{-1};
-        std::jthread secondJoiner([&] {
+        CTestThread secondJoiner([&] {
           thread.join();
           finishedWhenSecondJoined = thread.mRunsFinished.load();
           secondJoined = true;
